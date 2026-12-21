@@ -16,7 +16,7 @@ fastapi==0.110.0
 uvicorn==0.29.0
 
 # Tests and linting
-pytest==8.0.0
+pytest==9.0.3
 ruff==0.6.0
 bandit==1.7.9
 

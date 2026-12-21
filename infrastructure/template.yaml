@@ -1,0 +1,450 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Autonomous Agents at Scale - tool infrastructure. Creates two mock-data Lambda
+  functions, two AgentCore Gateways (MCP with semantic search) and their Lambda
+  targets. The AgentCore Registry and the Runtime agents are provisioned outside
+  CloudFormation (registry/setup_registry.py and the AgentCore CLI).
+
+Parameters:
+  # Gateway names must be unique per account. They are derived from the stack name
+  # by default so the sample can be deployed alongside other gateways. Note that
+  # renaming a gateway does not affect any skill: tool names are prefixed with the
+  # target name, not the gateway name, and the catalog record keeps its own logical
+  # name. See docs/CONCEPTS.md, ADR 001.
+  FinOpsGatewayName:
+    Type: String
+    Default: ""
+    Description: >-
+      Physical name of the FinOps Gateway. Defaults to <stack-name>-enterprise-tools.
+  TeamGatewayName:
+    Type: String
+    Default: ""
+    Description: >-
+      Physical name of the Team Management Gateway. Defaults to <stack-name>-team-tools.
+  GuardrailId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^[a-z0-9]*$"
+    Description: >-
+      Optional Amazon Bedrock Guardrail ID applied to the agents' model calls. When
+      set, the runtime role may apply that guardrail and nothing else. Leave empty to
+      run without one.
+
+Conditions:
+  UseDefaultFinOpsGatewayName: !Equals [!Ref FinOpsGatewayName, ""]
+  UseDefaultTeamGatewayName: !Equals [!Ref TeamGatewayName, ""]
+  HasGuardrail: !Not [!Equals [!Ref GuardrailId, ""]]
+
+Resources:
+
+  # ==================== Lambdas (tools) ====================
+
+  FinOpsToolsFunction:
+    Type: AWS::Lambda::Function
+    # These functions return static mock data and hold no state. For a sample we
+    # deliberately keep them simple; the skips below record production hardening a
+    # real workload should add (also noted in the README's known limitations). The
+    # cfn_nag and checkov entries carry the same reasons.
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: No VPC. Mock tools call no in-VPC or private resources.
+          - id: W92
+            reason: No reserved concurrency in the sample; add per-function limits in production.
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: No VPC. Mock tools call no in-VPC or private resources.
+          - id: CKV_AWS_116
+            comment: No DLQ. Invoked synchronously by the Gateway; no async queue to fail.
+          - id: CKV_AWS_115
+            comment: No reserved concurrency in the sample; add per-function limits in production.
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-finops-tools"
+      Runtime: python3.12
+      Handler: handler.handler
+      Timeout: 30
+      MemorySize: 128
+      # Active tracing gives per-invocation visibility (Operational Excellence).
+      TracingConfig:
+        Mode: Active
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code: ../tools/finops
+
+  TeamToolsFunction:
+    Type: AWS::Lambda::Function
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: W89
+            reason: No VPC. Mock tools call no in-VPC or private resources.
+          - id: W92
+            reason: No reserved concurrency in the sample; add per-function limits in production.
+      checkov:
+        skip:
+          - id: CKV_AWS_117
+            comment: No VPC. Mock tools call no in-VPC or private resources.
+          - id: CKV_AWS_116
+            comment: No DLQ. Invoked synchronously by the Gateway; no async queue to fail.
+          - id: CKV_AWS_115
+            comment: No reserved concurrency in the sample; add per-function limits in production.
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-team-tools"
+      Runtime: python3.12
+      Handler: handler.handler
+      Timeout: 30
+      MemorySize: 128
+      TracingConfig:
+        Mode: Active
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Code: ../tools/team
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+
+  # ==================== Gateway IAM role ====================
+
+  # Least privilege: the Gateway may only invoke the two tool functions.
+  # The Registry also assumes this role to synchronize tool metadata from the
+  # gateway endpoints, so it needs to list and call the MCP surface.
+  GatewayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - bedrock-agentcore.amazonaws.com
+                - agent-registry.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: InvokeLambdaTargets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource:
+                  - !GetAtt FinOpsToolsFunction.Arn
+                  - !GetAtt TeamToolsFunction.Arn
+        # Lets the Registry read the tool inventory from the gateways when it
+        # synchronizes the MCP records. The resource is scoped to this account and
+        # region rather than to the two gateway ARNs, because referencing them here
+        # would create a circular dependency: the gateways already reference this
+        # role. Tighten to explicit ARNs if you split the role per gateway.
+        - PolicyName: SynchronizeGatewayMetadata
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock-agentcore:ListGatewayTargets
+                  - bedrock-agentcore:GetGateway
+                  - bedrock-agentcore:InvokeGateway
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:gateway/*"
+
+  # ==================== AgentCore Runtime execution role ====================
+
+  # Assumed by the three agents running on AgentCore Runtime. Kept to what the
+  # sample actually needs: invoke models, read the catalog, reach the gateways,
+  # delegate to peer runtimes, and write logs and traces.
+  AgentRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess
+      Policies:
+        - PolicyName: InvokeBedrockModels
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Scoped to only the models the catalog declares, demonstrating
+              # least-privilege. These are cross-region inference profiles (the
+              # global.* model IDs), so each needs the global inference-profile ARN,
+              # the deploy region's foundation-model ARN, and the Region-agnostic
+              # foundation-model ARN in the next statement. If you swap the models a
+              # skill declares, update both lists to match.
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  # Anthropic Claude Haiku 5.5 (orchestrator default)
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-haiku-5-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-haiku-5-5"
+                  # Anthropic Claude Sonnet 5 (cost-estimator peer)
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-sonnet-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-5"
+                  # Anthropic Claude Sonnet 5.5 (finops-analysis skill)
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-sonnet-5-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-sonnet-5-5"
+                  # Anthropic Claude Opus 5.5 (cost-optimization-review skill)
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-opus-5-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-opus-5-5"
+                  # Anthropic Claude Haiku 4.5 (team-management skill)
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.anthropic.claude-haiku-4-5-20251001-v1:0"
+                  - !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"
+              # Global routing: Bedrock also authorizes the Region-agnostic
+              # foundation-model ARN (no Region, no account). The condition limits
+              # it to calls made through this list's own global profiles.
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-haiku-5-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-sonnet-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-sonnet-5-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-opus-5-5"
+                  - !Sub "arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"
+                Condition:
+                  StringEquals:
+                    aws:RequestedRegion: unspecified
+                  StringLike:
+                    bedrock:InferenceProfileArn: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/global.*"
+              # Only when a guardrail is configured: model calls that carry a
+              # guardrail configuration also need permission to apply it.
+              - !If
+                - HasGuardrail
+                - Effect: Allow
+                  Action: bedrock:ApplyGuardrail
+                  Resource: !Sub "arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:guardrail/${GuardrailId}"
+                - !Ref AWS::NoValue
+        - PolicyName: UseCatalogGatewaysAndPeers
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Discover capabilities in the Registry and reach the gateways and
+              # peer runtimes it resolves.
+              - Effect: Allow
+                Action:
+                  - bedrock-agentcore:InvokeGateway
+                  - bedrock-agentcore:InvokeAgentRuntime
+                  - bedrock-agentcore:GetGateway
+                  - bedrock-agentcore:ListGatewayTargets
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:gateway/*"
+                  - !Sub "arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:runtime/*"
+              # Read-only discovery through the registry's MCP endpoint.
+              # InvokeRegistryMcp authorizes the MCP handshake and tool listing; the
+              # data-plane read actions authorize what the search tool does. The
+              # three data-plane actions alone return 403, because the handshake
+              # needs InvokeRegistryMcp. See "Connect to IAM-based registry MCP
+              # endpoint" in the AgentCore developer guide. No write or control-plane
+              # action is granted. The registry/* resource also matches the
+              # registry-record ARNs (registry/<id>/record/<id>) that
+              # GetDiscoverableRegistryRecord is evaluated against.
+              - Effect: Allow
+                Action:
+                  - agent-registry:InvokeRegistryMcp
+                  - agent-registry:SearchDiscoverableRegistryRecords
+                  - agent-registry:ListDiscoverableRegistryRecords
+                  - agent-registry:GetDiscoverableRegistryRecord
+                Resource: !Sub "arn:${AWS::Partition}:agent-registry:${AWS::Region}:${AWS::AccountId}:registry/*"
+        - PolicyName: WriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:*"
+
+  # ==================== AgentCore Gateways ====================
+
+  # Both gateways exist from the first deploy: they are infrastructure. A gateway
+  # only becomes reachable to the agent once a published skill requires the
+  # capabilities its tools provide.
+  FinOpsGateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !If
+        - UseDefaultFinOpsGatewayName
+        - !Sub "${AWS::StackName}-enterprise-tools"
+        - !Ref FinOpsGatewayName
+      Description: MCP Gateway with semantic search over FinOps tools.
+      AuthorizerType: AWS_IAM
+      ProtocolType: MCP
+      RoleArn: !GetAtt GatewayRole.Arn
+      ProtocolConfiguration:
+        Mcp:
+          SearchType: SEMANTIC
+          Instructions: >
+            Gateway with FinOps tools (cost analysis). Use
+            x_amz_bedrock_agentcore_search to discover the relevant tools by
+            natural language before executing them.
+
+  TeamGateway:
+    Type: AWS::BedrockAgentCore::Gateway
+    Properties:
+      Name: !If
+        - UseDefaultTeamGatewayName
+        - !Sub "${AWS::StackName}-team-tools"
+        - !Ref TeamGatewayName
+      Description: MCP Gateway with semantic search over Team Management tools.
+      AuthorizerType: AWS_IAM
+      ProtocolType: MCP
+      RoleArn: !GetAtt GatewayRole.Arn
+      ProtocolConfiguration:
+        Mcp:
+          SearchType: SEMANTIC
+          Instructions: >
+            Gateway with Team Management tools (teams, projects, allocation). Use
+            x_amz_bedrock_agentcore_search to discover the tools by natural language.
+
+  # ==================== Gateway targets ====================
+
+  # PUBLIC CONTRACT: the target Name becomes the prefix of every tool it exposes
+  # (${target_name}___${tool_name}), and skills reference those full names in their
+  # allowed-tools. Renaming a target changes the capability contract and propagates
+  # to every skill that uses it. Recreating this target under the same name does
+  # not, because no generated identifier enters a tool name.
+  FinOpsTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      Name: finops
+      GatewayIdentifier: !Ref FinOpsGateway
+      Description: FinOps and cost analysis tools.
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt FinOpsToolsFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: get_cost_breakdown
+                  Description: >-
+                    Detailed AWS cost breakdown by service for a period
+                    (last_month, last_3_months, last_6_months, year_to_date).
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      period:
+                        Type: string
+                        Description: Cost analysis period.
+                - Name: get_cost_trend
+                  Description: >-
+                    Month-over-month cost trend with percentage variation and an insight.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      months:
+                        Type: number
+                        Description: Number of months to analyze.
+                - Name: get_savings_recommendations
+                  Description: >-
+                    AWS cost optimization and savings recommendations with estimated savings.
+                  InputSchema:
+                    Type: object
+                    Properties: {}
+
+  # PUBLIC CONTRACT: see the note on FinOpsTarget. Tools here are exposed as
+  # team___<tool_name>, which is what the team-management skill references.
+  TeamTarget:
+    Type: AWS::BedrockAgentCore::GatewayTarget
+    Properties:
+      Name: team
+      GatewayIdentifier: !Ref TeamGateway
+      Description: Team and project management tools.
+      CredentialProviderConfigurations:
+        - CredentialProviderType: GATEWAY_IAM_ROLE
+      TargetConfiguration:
+        Mcp:
+          Lambda:
+            LambdaArn: !GetAtt TeamToolsFunction.Arn
+            ToolSchema:
+              InlinePayload:
+                - Name: get_team_members
+                  Description: >-
+                    List members of a team (name, role, join date). Valid teams:
+                    data-engineering, platform.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      team_id:
+                        Type: string
+                        Description: Team identifier.
+                    Required:
+                      - team_id
+                - Name: get_active_projects
+                  Description: >-
+                    List active projects of a team with status, deadline and progress.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      team_id:
+                        Type: string
+                        Description: Team identifier.
+                    Required:
+                      - team_id
+                - Name: get_member_allocation
+                  Description: Percentage allocation and availability of team members.
+                  InputSchema:
+                    Type: object
+                    Properties:
+                      team_id:
+                        Type: string
+                        Description: Team identifier.
+                    Required:
+                      - team_id
+
+Outputs:
+  AgentRuntimeRoleArn:
+    Description: Execution role for the agents hosted on AgentCore Runtime
+    Value: !GetAtt AgentRuntimeRole.Arn
+  GatewayRoleArn:
+    Description: >-
+      Role the Registry assumes to synchronize tool metadata from the gateways.
+    Value: !GetAtt GatewayRole.Arn
+  # The catalog names each MCP record after the gateway it points at, because URL
+  # synchronization overwrites the record name with the MCP server's own name.
+  FinOpsGatewayNameOut:
+    Description: Physical name of the FinOps Gateway
+    Value: !If
+      - UseDefaultFinOpsGatewayName
+      - !Sub "${AWS::StackName}-enterprise-tools"
+      - !Ref FinOpsGatewayName
+  TeamGatewayNameOut:
+    Description: Physical name of the Team Management Gateway
+    Value: !If
+      - UseDefaultTeamGatewayName
+      - !Sub "${AWS::StackName}-team-tools"
+      - !Ref TeamGatewayName
+  GatewayUrl:
+    Description: MCP endpoint URL of the FinOps Gateway
+    Value: !GetAtt FinOpsGateway.GatewayUrl
+  TeamGatewayUrl:
+    Description: MCP endpoint URL of the Team Management Gateway
+    Value: !GetAtt TeamGateway.GatewayUrl
+  FinOpsLambdaArn:
+    Description: ARN of the FinOps tools Lambda function
+    Value: !GetAtt FinOpsToolsFunction.Arn
+  TeamLambdaArn:
+    Description: ARN of the Team tools Lambda function
+    Value: !GetAtt TeamToolsFunction.Arn

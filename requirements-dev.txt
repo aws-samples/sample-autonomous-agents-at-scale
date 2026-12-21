@@ -1,0 +1,24 @@
+# Everything needed to deploy, run and test the sample from a workstation.
+#
+# The agents themselves do NOT use this file: each one ships its own
+# requirements.txt, which is what gets packaged into its deployment zip.
+#
+# Versions are pinned (==) for reproducible, auditable installs. Bump them
+# deliberately after testing rather than floating to the latest release.
+
+# Deploying the catalog and the runtimes. 1.43.118 is the first in the pinned
+# series whose bedrock-agentcore-control model carries platformVersion, needed to
+# create the runtimes on platform V2 (snapshot-based starts).
+boto3==1.43.118
+
+# Local demo client (frontend/server.py)
+fastapi==0.110.0
+uvicorn==0.29.0
+
+# Tests and linting
+pytest==8.0.0
+ruff==0.6.0
+bandit==1.7.9
+
+# Reading the CloudFormation template in tests
+PyYAML==6.0.1

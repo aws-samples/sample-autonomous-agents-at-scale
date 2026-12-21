@@ -1,0 +1,43 @@
+name: CI
+
+# Lint, security scan and unit tests. Everything here runs without AWS
+# credentials, so a pull request is never blocked by an expired session.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: lint • security • tests
+    runs-on: ubuntu-latest
+    steps:
+      # Actions are pinned to a full commit SHA, not a tag, so a moved or
+      # compromised tag cannot change what runs. The comment names the release.
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        # Use the pip bundled with the pinned Python image rather than upgrading to
+        # the latest at run time. requirements-dev.txt pins every tool, so the CI
+        # environment stays reproducible and auditable.
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Security scan (bandit)
+        # Scan application source; tests and the local venv are excluded.
+        run: bandit -r agents frontend registry tools infrastructure -ll
+
+      - name: Unit tests
+        run: python -m pytest tests/unit -q

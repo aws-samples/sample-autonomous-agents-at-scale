@@ -1,0 +1,56 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.eggs/
+
+# AgentCore CLI build artifacts (CodeZip / container)
+.bedrock_agentcore.yaml.lock
+.agentcore/
+build/
+dist/
+*.zip
+
+# CloudFormation packaging output
+packaged.yaml
+
+# Node / frontend build
+node_modules/
+frontend/dist/
+
+# Local env and credentials (never commit)
+.env
+.env.*
+*.pem
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# draw.io autosave/backup files
+*.bkp
+.$*.drawio.bkp
+
+# Test / tooling
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Transient deploy output
+.deploy-registry.log
+
+# Benchmark output (raw runs and summaries; regenerate with benchmark/run_benchmark.py)
+benchmark/results/
+
+# Kiro workspace configuration (steering, hooks). Local tooling, not part of the sample.
+.kiro/
+
+# Local working notes, kept out of the sample.
+_internal/
+
+# Local scanner state.
+.holmes/

@@ -1,0 +1,37 @@
+Third-Party Licenses
+====================
+
+This sample depends on the third-party open-source packages listed below, installed
+at deploy/run time from their declared sources (PyPI). They are not vendored into this
+repository. Each package is distributed under its own license; consult the package's
+own distribution for the full license text and any transitive dependencies it pulls
+in. License identifiers use SPDX notation and reflect the primary license published by
+each project at the time of writing — verify against the installed version before
+relying on it.
+
+Runtime dependencies (agents, tools, deploy scripts)
+----------------------------------------------------
+
+| Package                     | Purpose                                          | License      |
+|-----------------------------|--------------------------------------------------|--------------|
+| strands-agents[a2a]         | Agent framework and A2A protocol support         | Apache-2.0   |
+| mcp[cli]                    | Model Context Protocol client/SDK                | MIT          |
+| mcp-proxy-for-aws           | MCP proxy for AWS endpoints                       | Apache-2.0   |
+| bedrock-agentcore           | Amazon Bedrock AgentCore SDK                      | Apache-2.0   |
+| boto3                       | AWS SDK for Python                                | Apache-2.0   |
+| aws-opentelemetry-distro    | OpenTelemetry distro for AWS observability        | Apache-2.0   |
+
+Local demo client and tooling (development only)
+------------------------------------------------
+
+| Package     | Purpose                          | License      |
+|-------------|----------------------------------|--------------|
+| fastapi     | Demo client HTTP framework       | MIT          |
+| uvicorn     | ASGI server for the demo client  | BSD-3-Clause |
+| pytest      | Test runner                      | MIT          |
+| ruff        | Linter/formatter                 | MIT          |
+| PyYAML      | YAML parsing in tests            | MIT          |
+
+No third-party JavaScript is vendored. The demo client's Markdown rendering is a
+small hand-written renderer rather than a bundled library, to avoid introducing a
+third-party front-end license.

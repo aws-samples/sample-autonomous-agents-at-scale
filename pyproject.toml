@@ -1,0 +1,32 @@
+[project]
+name = "autonomous-agents-at-scale"
+version = "0.1.0"
+description = "A governed, cost-optimized operating model for autonomous agents at scale with Amazon Bedrock AgentCore."
+requires-python = ">=3.11"
+readme = "README.md"
+
+# Runtime dependencies are declared per deployable unit (each agent has its own
+# requirements.txt so the AgentCore CodeZip build stays minimal). This file
+# groups dev tooling shared across the sample.
+
+# Pinned (==) to match requirements-dev.txt, for reproducible and auditable installs.
+[dependency-groups]
+dev = [
+    "pytest==8.0.0",
+    "ruff==0.6.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# System prompts are single long string literals; wrapping them would inject
+# whitespace into the text the model reads. Keep them on one logical line per idea.
+"**/system_prompt.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

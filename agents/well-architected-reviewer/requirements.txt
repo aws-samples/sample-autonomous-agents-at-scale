@@ -1,0 +1,6 @@
+# Pinned (==) for reproducible, auditable deployment packages.
+# These are the versions in the archive validated end to end on AgentCore Runtime.
+strands-agents[a2a]==1.54.0
+bedrock-agentcore==1.22.0
+boto3==1.43.82
+aws-opentelemetry-distro==0.19.0

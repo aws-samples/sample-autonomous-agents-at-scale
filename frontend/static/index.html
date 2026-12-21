@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Autonomous Agents at Scale</title>
+<style>
+  :root {
+    --navy: #232f3e;
+    --orange: #ff9900;
+    --bg: #f4f6f8;
+    --user: #146eb4;
+    --ok: #1a9e5f;
+    --muted: #8a97a6;
+    --line: #e3e8ee;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: #1b2733; height: 100vh; display: flex; flex-direction: column;
+  }
+  header { background: var(--navy); color: #fff; padding: 14px 22px; display: flex; align-items: center; gap: 12px; }
+  header .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--orange); flex: none; }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+  header .sub { font-size: 12px; color: #b9c4d0; margin-left: auto; }
+  #reset {
+    margin-left: 16px; background: transparent; color: #fff; border: 1px solid #4a5b6f;
+    border-radius: 8px; padding: 6px 12px; font-size: 12.5px; cursor: pointer;
+  }
+  #reset:hover { background: #33475b; }
+
+  #chat { flex: 1; overflow-y: auto; padding: 24px; display: flex; flex-direction: column; gap: 18px; }
+  .row { display: flex; }
+  .row.user { justify-content: flex-end; }
+  .bubble {
+    max-width: 780px; padding: 12px 16px; border-radius: 14px; line-height: 1.5; font-size: 14.5px;
+    box-shadow: 0 1px 2px rgba(0,0,0,.06);
+  }
+  .user .bubble { background: var(--user); color: #fff; border-bottom-right-radius: 4px; }
+  .assistant .bubble { background: #fff; border-bottom-left-radius: 4px; }
+  .empty { color: var(--muted); font-size: 13.5px; text-align: center; margin-top: 12vh; line-height: 1.7; }
+
+  /* Agent steps: open while running, collapsed once the turn finishes. */
+  .steps {
+    background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 8px 14px;
+    margin-bottom: 8px; max-width: 780px; font-size: 13px;
+  }
+  .steps > summary {
+    cursor: pointer; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+    font-size: 11px; list-style: none; user-select: none; display: flex; align-items: center; gap: 6px; padding: 2px 0;
+  }
+  .steps > summary::-webkit-details-marker { display: none; }
+  .steps > summary::before { content: "\25B8"; font-size: 10px; }
+  .steps[open] > summary::before { content: "\25BE"; }
+  .step-list { margin-top: 6px; }
+  .step { display: flex; align-items: flex-start; gap: 9px; padding: 4px 0; color: #40505f; }
+  .step .ic { width: 16px; height: 16px; flex: none; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+  .step-body { display: flex; flex-direction: column; min-width: 0; }
+  .step-label { font-weight: 500; }
+  .step-detail {
+    color: var(--muted); font-size: 12px; margin-top: 1px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-word;
+  }
+  .step.model .step-detail { color: var(--ok); font-weight: 600; }
+  /* Steps a skill runner takes, shown inside the skill run. */
+  .step.in-skill { margin-left: 24px; border-left: 2px solid var(--line); padding-left: 10px; }
+  .spinner {
+    width: 13px; height: 13px; border: 2px solid #d7dee6; border-top-color: var(--orange);
+    border-radius: 50%; animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .check { color: var(--ok); font-weight: 700; }
+
+  /* Rendered answer */
+  .answer h1, .answer h2, .answer h3 { margin: .5em 0 .3em; font-size: 15.5px; }
+  .answer ul, .answer ol { margin: .3em 0; padding-left: 22px; }
+  .answer li { margin: 2px 0; }
+  .answer strong { color: var(--navy); }
+  .answer p { margin: .4em 0; }
+  .answer .ln { min-height: .4em; }
+  .answer table { border-collapse: collapse; margin: .6em 0; font-size: 13.5px; width: 100%; }
+  .answer th, .answer td { border: 1px solid #dbe2ea; padding: 6px 10px; text-align: left; }
+  .answer thead th { background: #eef2f6; color: var(--navy); font-weight: 600; }
+  .answer tbody tr:nth-child(even) { background: #f7f9fb; }
+  .answer code { background: #eef2f6; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+  .cursor { display: inline-block; width: 7px; background: var(--orange); animation: blink 1s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  footer { padding: 14px 22px; background: #fff; border-top: 1px solid var(--line); }
+  .examples { display: flex; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+  .examples button {
+    background: #eef2f6; border: 1px solid #dbe2ea; color: #33475b; border-radius: 20px;
+    padding: 6px 12px; font-size: 12.5px; cursor: pointer;
+  }
+  .examples button:hover { background: #e2e8ef; }
+  .inputbar { display: flex; gap: 10px; }
+  #q { flex: 1; padding: 12px 14px; border: 1px solid #cfd8e2; border-radius: 10px; font-size: 14.5px; outline: none; }
+  #q:focus { border-color: var(--orange); }
+  #send { background: var(--orange); color: #1b2733; border: none; border-radius: 10px; padding: 0 22px; font-weight: 600; cursor: pointer; }
+  #send:disabled { opacity: .5; cursor: default; }
+  .err { color: #c0392b; font-size: 13px; }
+</style>
+</head>
+<body>
+  <header>
+    <span class="dot"></span>
+    <h1>Autonomous Agents at Scale</h1>
+    <span class="sub">Registry (governed catalog) &rarr; Gateway tools / A2A peers &rarr; model per capability</span>
+    <button id="reset">New conversation</button>
+  </header>
+
+  <div id="chat">
+    <div class="empty" id="emptyState">
+      Ask a question to watch the platform work.<br />
+      Capabilities are discovered at runtime, and the model is selected per capability.
+    </div>
+  </div>
+
+  <footer>
+    <div class="examples">
+      <button data-q="What did we spend last month on AWS?">Skill with tools</button>
+      <button data-q="Who is on the data-engineering team and what are they working on?">Team lookup</button>
+      <button data-q="Estimate the monthly cost of 3 m5.large EC2 instances and one db.t3.medium RDS in us-east-1.">Delegate to a peer (no skill)</button>
+      <button data-q="Give me a cost optimization plan based on last month's spend.">Skill orchestrating tools + peers</button>
+    </div>
+    <div class="inputbar">
+      <input id="q" type="text" placeholder="Ask something, for example: what did we spend last month?" autocomplete="off" />
+      <button id="send">Send</button>
+    </div>
+  </footer>
+
+<script>
+  // ---------------------------------------------------------------------------
+  // Presentation only. The agent emits semantic events; this file decides how
+  // they read on screen. Keeping the mapping here is what lets the agent stay
+  // free of any presentation concern.
+  // ---------------------------------------------------------------------------
+  const LABELS = {
+    catalog_search:  e => ["Querying the governed catalog", `${e.recordType}: "${e.query}"`],
+    agent_discovery: e => ["Looking for a peer agent in the catalog", `"${e.query}"`],
+    skill_run_started:   e => ["Running skill in an isolated runner", e.skill],
+    skill_run_completed: e => ["Skill run finished", `${e.skill}: ${e.status}`],
+    model_selected:  e => ["Model selected by the platform", e.model, "model"],
+    gateway_search:  e => ["Searching the resolved Gateway", e.query ? `"${e.query}"` : hostOf(e.gateway_url)],
+    tool_executed:   e => ["Executing tool", e.tool],
+    delegated:       e => ["Delegating to a specialist agent (A2A)", lastPart(e.agent)],
+  };
+
+  const lastPart = (v) => (v || "").split("/").pop() || v || "";
+  const hostOf = (u) => { try { return new URL(u).hostname.split(".")[0]; } catch { return u || ""; } };
+
+  const chat = document.getElementById("chat");
+  const input = document.getElementById("q");
+  const sendBtn = document.getElementById("send");
+  const emptyState = document.getElementById("emptyState");
+
+  document.querySelectorAll(".examples button").forEach((b) => {
+    b.addEventListener("click", () => { input.value = b.dataset.q; ask(); });
+  });
+  sendBtn.addEventListener("click", ask);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") ask(); });
+
+  async function newConversation() {
+    await fetch("/reset", { method: "POST" });
+    chat.replaceChildren(emptyState);
+    input.focus();
+  }
+  document.getElementById("reset").addEventListener("click", newConversation);
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function scroll() { chat.scrollTop = chat.scrollHeight; }
+  function withRow(who, child) {
+    const row = el("div", "row " + who);
+    row.appendChild(child);
+    return row;
+  }
+
+  // --- minimal Markdown renderer -------------------------------------------
+  // Enough for what the agent produces: headings, bold, inline code, lists and
+  // GFM tables. Model output is untrusted (tool and peer output can steer it
+  // through prompt injection), so the renderer never parses it as HTML: it builds
+  // DOM nodes with createElement and puts model text in them only through text
+  // nodes. The element set is fixed by this code, and no attribute (href, src,
+  // style, on*) is ever created from model text, so there is no path for markup
+  // or a javascript: URL to reach the page.
+  function renderMarkdown(md) {
+    const root = document.createDocumentFragment();
+    const lines = md.split("\n");
+    let list = null;           // the open <ul>/<ol> element, if any
+    const closeList = () => { list = null; };
+    const block = (tag, text, cls) => {
+      const node = el(tag, cls);
+      if (text !== undefined) node.appendChild(inline(text));
+      root.appendChild(node);
+      return node;
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+
+      // Table: a header row followed by a separator row.
+      if (/^\s*\|/.test(line) && i + 1 < lines.length && /^\s*\|[\s:|-]+\|?\s*$/.test(lines[i + 1])) {
+        closeList();
+        const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const table = el("table");
+        const headRow = el("tr");
+        cells(line).forEach((c) => { const th = el("th"); th.appendChild(inline(c)); headRow.appendChild(th); });
+        table.appendChild(el("thead")).appendChild(headRow);
+        const tbody = table.appendChild(el("tbody"));
+        i += 2;
+        for (; i < lines.length && /^\s*\|/.test(lines[i]); i++) {
+          const tr = el("tr");
+          cells(lines[i]).forEach((c) => { const td = el("td"); td.appendChild(inline(c)); tr.appendChild(td); });
+          tbody.appendChild(tr);
+        }
+        i--;
+        root.appendChild(table);
+        continue;
+      }
+
+      let m;
+      const bullet = line.match(/^\s*[-*]\s+(.*)/);
+      const numbered = bullet ? null : line.match(/^\s*\d+\.\s+(.*)/);
+      if (bullet || numbered) {
+        const tag = bullet ? "UL" : "OL";
+        if (!list || list.tagName !== tag) list = block(tag.toLowerCase());
+        const li = el("li");
+        li.appendChild(inline((bullet || numbered)[1]));
+        list.appendChild(li);
+      } else if ((m = line.match(/^(#{1,3})\s+(.*)/))) {
+        closeList();
+        block("h" + Math.min(m[1].length + 1, 3), m[2]);
+      } else if (line.trim() === "") {
+        closeList();
+        block("div", undefined, "ln");
+      } else {
+        closeList();
+        block("p", line);
+      }
+    }
+    return root;
+  }
+
+  // Inline spans: **bold** and `code`. Returns a fragment of text nodes and
+  // <strong>/<code> elements; model text only ever becomes a text node.
+  function inline(s) {
+    const frag = document.createDocumentFragment();
+    splitSpans(String(s), /\*\*(.+?)\*\*/g, frag, (inner, parent) => {
+      const strong = el("strong");
+      appendCode(inner, strong);
+      parent.appendChild(strong);
+    }, appendCode);
+    return frag;
+  }
+  function appendCode(s, parent) {
+    splitSpans(s, /`([^`]+)`/g, parent, (inner, p) => p.appendChild(el("code", null, inner)),
+      (text, p) => p.appendChild(document.createTextNode(text)));
+  }
+  // Walks s, calling onMatch for each regex match's first group and onText for
+  // the text between matches.
+  function splitSpans(s, re, parent, onMatch, onText) {
+    let last = 0, m;
+    while ((m = re.exec(s))) {
+      if (m.index > last) onText(s.slice(last, m.index), parent);
+      onMatch(m[1], parent);
+      last = re.lastIndex;
+    }
+    if (last < s.length) onText(s.slice(last), parent);
+  }
+
+  // --- one conversation turn ------------------------------------------------
+  let busy = false;
+
+  function ask() {
+    const q = input.value.trim();
+    if (!q || busy) return;
+    busy = true; sendBtn.disabled = true; input.value = "";
+    if (emptyState.parentNode) emptyState.remove();
+
+    chat.appendChild(withRow("user", el("div", "bubble", q)));
+
+    // Steps for this turn, open while it runs.
+    const steps = el("details", "steps");
+    steps.open = true;
+    const summary = el("summary", null, "Agent steps");
+    const stepList = el("div", "step-list");
+    steps.appendChild(summary);
+    steps.appendChild(stepList);
+
+    const answer = el("div", "answer");
+    const cursor = el("span", "cursor", "\u00a0");
+    const bubble = el("div", "bubble");
+    bubble.appendChild(answer);
+    bubble.appendChild(cursor);
+
+    chat.appendChild(steps);
+    chat.appendChild(withRow("assistant", bubble));
+    scroll();
+
+    let raw = "";
+    let lastStep = null;
+    let stepCount = 0;
+    let usage = null;
+    const es = new EventSource("/chat?q=" + encodeURIComponent(q));
+
+    es.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+
+      if (msg.type === "step") {
+        // The previous step is done as soon as a new one starts.
+        if (lastStep) markDone(lastStep);
+        lastStep = addStep(stepList, msg);
+        stepCount += 1;
+        scroll();
+      } else if (msg.type === "text") {
+        raw += msg.data;
+        // renderMarkdown builds DOM nodes and never parses model text as HTML
+        // (no innerHTML anywhere in this page), so no sanitizer is needed.
+        answer.replaceChildren(renderMarkdown(raw));
+        scroll();
+      } else if (msg.type === "usage") {
+        usage = msg;
+      } else if (msg.type === "error") {
+        if (lastStep) markDone(lastStep);
+        answer.appendChild(el("div", "err", msg.message || "Unknown error"));
+        collapse("error");
+      } else if (msg.type === "done") {
+        if (lastStep) markDone(lastStep);
+        collapse();
+      }
+    };
+    es.onerror = () => collapse();
+
+    function collapse(note) {
+      cursor.remove();
+      if (stepCount === 0) {
+        summary.textContent = note
+          ? `Agent steps — ${note}`
+          : "Agent steps (0) — answered from conversation context";
+      } else {
+        summary.textContent = `Agent steps (${stepCount}) — click to expand`;
+      }
+      if (usage && usage.totals) {
+        const t = usage.totals;
+        summary.textContent +=
+          ` · ${t.calls} model calls · ${t.inputTokens} in / ${t.outputTokens} out tokens`;
+      }
+      steps.open = false;
+      es.close();
+      busy = false;
+      sendBtn.disabled = false;
+      input.focus();
+      scroll();
+    }
+  }
+
+  function addStep(stepList, msg) {
+    const build = LABELS[msg.event];
+    const [label, detail, cls] = build
+      ? build(msg)
+      : [msg.event || "step", JSON.stringify(msg), ""];
+
+    const scoped = msg.scope === "skill" ? " in-skill" : "";
+    const step = el("div", "step" + (cls ? " " + cls : "") + scoped);
+    const ic = el("span", "ic");
+    ic.appendChild(el("span", "spinner"));      // running
+    step.appendChild(ic);
+
+    const body = el("div", "step-body");
+    body.appendChild(el("span", "step-label", String(label)));
+    if (detail) body.appendChild(el("div", "step-detail", String(detail)));
+    step.appendChild(body);
+
+    stepList.appendChild(step);
+    return step;
+  }
+
+  function markDone(step) {
+    const ic = step.querySelector(".ic");
+    if (!ic) return;
+    ic.textContent = "";
+    ic.appendChild(el("span", "check", "\u2713"));   // completed
+  }
+
+  input.focus();
+</script>
+</body>
+</html>

@@ -12,7 +12,7 @@ readme = "README.md"
 # Pinned (==) to match requirements-dev.txt, for reproducible and auditable installs.
 [dependency-groups]
 dev = [
-    "pytest==8.0.0",
+    "pytest==9.0.3",
     "ruff==0.6.0",
 ]
 
